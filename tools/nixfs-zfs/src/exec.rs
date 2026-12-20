@@ -6,7 +6,7 @@ use crate::canon::canon;
 use crate::model::{Dataset, Manifest, Mode};
 use crate::plan::{gather, plan, Action, Drift, DriftClass, Options, Plan};
 use crate::policy::Policy;
-use crate::zfs::Zfs;
+use crate::zfs::{CreateSpec, ReadZfs, WriteZfs};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +46,11 @@ pub struct Report {
     pub refusals: Vec<Refusal>,
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// True only for the `converge --report` dry run (`run_report`), which holds a read-only
+    /// backend and therefore cannot have created or applied anything. The planned creations
+    /// then stay in `plan` (as WOULD-CREATE / `wouldCreate`) instead of executing.
+    #[allow(dead_code)]
+    pub dry_run: bool,
 }
 
 impl Report {
@@ -73,6 +78,16 @@ impl Report {
             "ok"
         }
     }
+
+    /// Planned creations still standing in the final plan (a dry run only: a converging run
+    /// re-reads after creating, so its final plan has none).
+    pub fn would_create(&self) -> Vec<&CreateSpec> {
+        self.plan
+            .pools
+            .iter()
+            .flat_map(|p| p.creates.iter())
+            .collect()
+    }
 }
 
 fn refusals_of(plan: &Plan) -> Vec<Refusal> {
@@ -96,7 +111,7 @@ fn refusals_of(plan: &Plan) -> Vec<Refusal> {
 
 /// Is the parent of this dataset mounted (so the host's mount pass has run)? A parent that is declared unmountable (canmount not
 /// on) cannot tell, and counts as mounted: its children are mounted independently.
-fn parent_is_mounted(zfs: &dyn Zfs, name: &str) -> bool {
+fn parent_is_mounted(zfs: &dyn ReadZfs, name: &str) -> bool {
     let Some((parent, _)) = name.rsplit_once('/') else {
         return false;
     };
@@ -130,7 +145,7 @@ fn non_empty(path: &str) -> Option<usize> {
 ///     anyway), so they cannot all be held without the pool living on its slop; the rule holds on any pool size.
 ///   - unmanaged reservations: live reservations on datasets the catalog does not declare as airbag or guarantee (a hand-set reservation of
 ///     an old dataset): not counted in the rule above, reported by name so they are not forgotten.
-fn oversubscription(m: &Manifest, zfs: &dyn Zfs, snap: &crate::plan::Snapshot) -> Vec<String> {
+fn oversubscription(m: &Manifest, zfs: &dyn ReadZfs, snap: &crate::plan::Snapshot) -> Vec<String> {
     let mut out = Vec::new();
     for pool in &m.pools {
         let mut held: u128 = 0;
@@ -202,7 +217,7 @@ fn mountpoint_of(d: &Dataset) -> &str {
 }
 
 /// A declared filesystem whose mountpoint is a path ancestor of `d`'s and that is not mounted (a missing dataset counts as not mounted).
-fn unmounted_path_ancestor(m: &Manifest, zfs: &dyn Zfs, d: &Dataset) -> Option<String> {
+fn unmounted_path_ancestor(m: &Manifest, zfs: &dyn ReadZfs, d: &Dataset) -> Option<String> {
     let mine = mountpoint_of(d);
     for x in &m.datasets {
         if x.name == d.name || !should_mount(x) {
@@ -225,7 +240,7 @@ fn unmounted_path_ancestor(m: &Manifest, zfs: &dyn Zfs, d: &Dataset) -> Option<S
     None
 }
 
-fn should_mount(d: &Dataset) -> bool {
+pub(crate) fn should_mount(d: &Dataset) -> bool {
     if d.is_volume() {
         return false;
     }
@@ -242,7 +257,21 @@ fn should_mount(d: &Dataset) -> bool {
     canmount == "on" && mp.starts_with('/') && mp != "/"
 }
 
-pub fn run(m: &Manifest, zfs: &dyn Zfs, policy: &Policy, opts: RunOptions) -> Report {
+/// `converge --report`: the dry run. It takes the read trait only, so this function cannot
+/// name `create`, `set`, `inherit` or `mount` on its backend — there is no mutating method in
+/// scope (compile-level guard, exercised by `report_path_never_reaches_a_mutating_call`).
+/// It computes and returns the full plan, including what WOULD be created, set, inherited or
+/// mounted, and changes nothing in any pool. The manifest's own `mode = "report"` is a different
+/// thing and does not go through here (see `run`): it still creates missing datasets at boot.
+///
+/// `create` is the same decision the converging path uses (`manifest.create && !--no-create`):
+/// with creation disabled a dry run reports the datasets as missing ("creation is disabled"),
+/// exactly as a converging run that cannot create would; with it enabled the would-be creations
+/// are listed in full. A dataset planned for creation is still missing now, so `run_report`
+/// records it in `plan.missing` as well as in `plan.creates` (see `plan()`): top-level and
+/// per-pool results, `counts.missing` and the prometheus gauge then match the old `--from-dump`
+/// output, with `wouldCreate`/`counts.wouldCreate` in addition.
+pub fn run_report(m: &Manifest, zfs: &dyn ReadZfs, policy: &Policy, create: bool) -> Report {
     let mut report = Report {
         plan: Plan::default(),
         created: vec![],
@@ -250,6 +279,53 @@ pub fn run(m: &Manifest, zfs: &dyn Zfs, policy: &Policy, opts: RunOptions) -> Re
         refusals: vec![],
         errors: vec![],
         warnings: vec![],
+        dry_run: true,
+    };
+    let popts = Options { create };
+    let snap = match gather(m, zfs) {
+        Ok(s) => s,
+        Err(e) => {
+            report.errors.push(format!("cannot read the pools: {e}"));
+            return report;
+        }
+    };
+    let planned = plan(m, &snap, policy, &popts);
+    report.warnings.extend(oversubscription(m, zfs, &snap));
+    // What apply mode would do to mutable drift, and what a converging run would mount, is
+    // already in the plan: each drift row carries its `action` (set/inherit/none) and the
+    // planned creations are the datasets a converging run would mount (shortest mountpoint
+    // first, subject to the same checks). That reporting needs no backend call at all.
+    let by_name: BTreeMap<&str, &Dataset> =
+        m.datasets.iter().map(|d| (d.name.as_str(), d)).collect();
+    let mut would: Vec<(&str, usize)> = planned
+        .pools
+        .iter()
+        .flat_map(|p| p.creates.iter())
+        .filter_map(|spec| {
+            let d = by_name.get(spec.name.as_str())?;
+            should_mount(d).then(|| (spec.name.as_str(), mountpoint_of(d).split('/').count()))
+        })
+        .collect();
+    would.sort_by_key(|(name, depth)| (*depth, *name));
+    for (name, _) in would {
+        report.warnings.push(format!(
+            "would mount {name} after creating it (in a converging run)"
+        ));
+    }
+    report.refusals = refusals_of(&planned);
+    report.plan = planned;
+    report
+}
+
+pub fn run(m: &Manifest, zfs: &dyn WriteZfs, policy: &Policy, opts: RunOptions) -> Report {
+    let mut report = Report {
+        plan: Plan::default(),
+        created: vec![],
+        applied: vec![],
+        refusals: vec![],
+        errors: vec![],
+        warnings: vec![],
+        dry_run: false,
     };
     let popts = Options {
         create: opts.create,
@@ -450,7 +526,7 @@ pub fn run(m: &Manifest, zfs: &dyn Zfs, policy: &Policy, opts: RunOptions) -> Re
 pub mod fake {
     //! An in-memory pool that behaves like ZFS for the few things the tool depends on.
     use crate::model::Kind;
-    use crate::zfs::{CreateSpec, PropRow, Props, Zfs};
+    use crate::zfs::{CreateSpec, PropRow, Props, ReadZfs, WriteZfs};
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -476,6 +552,9 @@ pub mod fake {
         pub fail_create: Option<String>,
         /// Make `zfs set` of this (dataset, property) fail the way a full pool does.
         pub fail_set: Option<(String, String)>,
+        /// When set, every mutating call panics: the fake is then a read-only witness, and a
+        /// report run that reached a write would fail the test rather than pass silently.
+        pub panic_on_write: bool,
         /// Make `zfs create` ignore one creation-time property (to prove created-wrong is caught).
         pub corrupt_on_create: Option<(String, String)>,
     }
@@ -511,6 +590,7 @@ pub mod fake {
                 lookups: RefCell::new(Vec::new()),
                 fail_create: None,
                 fail_set: None,
+                panic_on_write: false,
                 corrupt_on_create: None,
             }
         }
@@ -573,7 +653,7 @@ pub mod fake {
         }
     }
 
-    impl Zfs for FakeZfs {
+    impl ReadZfs for FakeZfs {
         fn pool_health(&self, pool: &str) -> Result<Option<String>, String> {
             Ok(self.health.get(pool).cloned())
         }
@@ -615,7 +695,15 @@ pub mod fake {
             }
             Ok(out)
         }
+    }
+
+    impl WriteZfs for FakeZfs {
         fn create(&self, spec: &CreateSpec) -> Result<(), String> {
+            assert!(
+                !self.panic_on_write,
+                "mutating call reached from the report path: create {}",
+                spec.name
+            );
             if self.fail_create.as_deref() == Some(spec.name.as_str()) {
                 return Err("simulated failure".into());
             }
@@ -660,6 +748,10 @@ pub mod fake {
             Ok(())
         }
         fn set(&self, name: &str, prop: &str, value: &str) -> Result<(), String> {
+            assert!(
+                !self.panic_on_write,
+                "mutating call reached from the report path: set {name} {prop}={value}"
+            );
             if self.fail_set.as_ref().is_some_and(|(n, p)| n == name && p == prop) {
                 return Err("size is greater than available space".into());
             }
@@ -673,6 +765,10 @@ pub mod fake {
             Ok(())
         }
         fn inherit(&self, name: &str, prop: &str) -> Result<(), String> {
+            assert!(
+                !self.panic_on_write,
+                "mutating call reached from the report path: inherit {name} {prop}"
+            );
             let mut ds = self.datasets.borrow_mut();
             let e = ds.get_mut(name).ok_or("no such dataset")?;
             e.1.remove(prop);
@@ -683,6 +779,10 @@ pub mod fake {
             Ok(())
         }
         fn mount(&self, name: &str) -> Result<(), String> {
+            assert!(
+                !self.panic_on_write,
+                "mutating call reached from the report path: mount {name}"
+            );
             self.calls.borrow_mut().mounts.push(name.into());
             if let Some((_, local)) = self.datasets.borrow_mut().get_mut(name) {
                 local.insert("mounted".into(), "yes".into());
@@ -706,6 +806,8 @@ mod tests {
     use super::fake::FakeZfs;
     use super::*;
     use crate::model::tests::sample_json;
+    use crate::plan::Action;
+    use crate::zfs::ReadZfs;
 
     const ROOT: &[(&str, &str)] = &[
         ("casesensitivity", "mixed"),
@@ -1116,4 +1218,139 @@ mod tests {
         assert!(w.contains("and 2 more") && w.contains("tank/old0 refreservation=4096"), "{}", w);
     }
 
+    /// Compile-level guard: `run_report` takes `&dyn ReadZfs`. A handle that only implements the
+    /// read trait (here `ReportOnly`, whose mutating side panics if anything could reach it)
+    /// must be accepted; a converging `run` would not accept it. The backend used below has
+    /// `panic_on_write`, so any create/set/inherit/mount the report path attempted fails here.
+    struct ReportOnly<'a>(&'a FakeZfs);
+    impl ReadZfs for ReportOnly<'_> {
+        fn pool_health(&self, pool: &str) -> Result<Option<String>, String> {
+            self.0.pool_health(pool)
+        }
+        fn list_level(
+            &self,
+            parents: &[String],
+        ) -> Result<std::collections::BTreeMap<String, String>, String> {
+            self.0.list_level(parents)
+        }
+        fn lookup(&self, name: &str) -> Result<Option<String>, String> {
+            self.0.lookup(name)
+        }
+        fn supported(&self, pool: &str, prop: &str) -> Result<bool, String> {
+            self.0.supported(pool, prop)
+        }
+        fn get(&self, names: &[String], props: &[String]) -> Result<crate::zfs::Props, String> {
+            self.0.get(names, props)
+        }
+    }
+    // Deliberately no `WriteZfs` impl: `run_report(&m, &ReportOnly(...), ..)` compiling at all
+    // is the guard. `run(&m, &ReportOnly(...), ..)` would not compile.
+
+    #[test]
+    fn report_path_never_reaches_a_mutating_call_and_lists_what_would_happen() {
+        let (m, p) = setup();
+        // Drifted: recordsize on tank/a/b (would be `set`) and on tank/a (would be `inherit`).
+        let mut inner = FakeZfs::new("tank", ROOT);
+        for (n, ty, props) in [
+            ("tank/a", "filesystem", &[("recordsize", "8K")][..]),
+            ("tank/a/b", "filesystem", &[("recordsize", "4K")][..]),
+        ] {
+            inner.add(n, ty, props);
+        }
+        inner.panic_on_write = true;
+        // Missing: tank/a/b would be created on an empty pool; here it would be set/inherited.
+        // The empty-pool case (create + mount) is covered by the next test.
+        let z = ReportOnly(&inner);
+        let r = run_report(&m, &z, &p, true);
+        assert!(
+            r.dry_run && r.created.is_empty() && r.applied.is_empty() && r.errors.is_empty(),
+            "{:?}",
+            r.errors
+        );
+        let c = inner.calls.borrow();
+        assert!(
+            c.creates.is_empty()
+                && c.sets.is_empty()
+                && c.inherits.is_empty()
+                && c.mounts.is_empty(),
+            "a mutating call happened"
+        );
+        drop(c);
+        // The planned actions appear in the report.
+        let sets: Vec<_> = r
+            .drift_roots()
+            .filter(|d| matches!(&d.action, Action::Set(_)))
+            .collect();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(
+            (sets[0].dataset.as_str(), sets[0].property.as_str()),
+            ("tank/a/b", "recordsize")
+        );
+        assert!(r.drift_roots().any(|d| d.dataset == "tank/a"
+            && d.property == "recordsize"
+            && matches!(d.action, Action::Inherit)));
+        assert_eq!(r.result(), "drift");
+    }
+
+    #[test]
+    fn report_path_on_an_empty_pool_lists_the_creations_and_mounts_it_would_do() {
+        let (m, p) = setup();
+        let mut inner = FakeZfs::new("tank", ROOT);
+        inner.panic_on_write = true;
+        let r = run_report(&m, &inner, &p, true);
+        assert!(r.dry_run && r.errors.is_empty(), "{:?}", r.errors);
+        assert!(r.created.is_empty() && r.applied.is_empty());
+        let creates: Vec<_> = r
+            .plan
+            .pools
+            .iter()
+            .flat_map(|pp| pp.creates.iter().map(|c| c.name.clone()))
+            .collect();
+        assert_eq!(creates, ["tank/a", "tank/a/b"]);
+        // A dataset planned for creation is still missing now.
+        assert_eq!(r.missing_count(), 2);
+        assert!(
+            r.warnings.iter().any(|w| w.contains("would mount tank/a")),
+            "{:?}",
+            r.warnings
+        );
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("would mount tank/a/b")),
+            "{:?}",
+            r.warnings
+        );
+        assert_eq!(r.result(), "drift");
+        let c = inner.calls.borrow();
+        assert!(
+            c.creates.is_empty()
+                && c.mounts.is_empty()
+                && c.sets.is_empty()
+                && c.inherits.is_empty()
+        );
+    }
+
+    #[test]
+    fn report_path_with_creation_disabled_reports_missing_not_would_create() {
+        let (m, p) = setup();
+        let mut inner = FakeZfs::new("tank", ROOT);
+        inner.panic_on_write = true;
+        let r = run_report(&m, &inner, &p, false);
+        assert!(r.dry_run && r.errors.is_empty(), "{:?}", r.errors);
+        assert!(r.plan.pools[0].creates.is_empty());
+        assert_eq!(r.missing_count(), 2);
+        // tank/a: "creation is disabled"; tank/a/b below it: its parent cannot be created.
+        assert_eq!(r.plan.pools[0].missing[0].reason, "creation is disabled");
+        assert_eq!(
+            r.plan.pools[0].missing[1].reason,
+            "its parent is missing and cannot be created"
+        );
+        assert!(
+            !r.warnings.iter().any(|w| w.contains("would mount")),
+            "{:?}",
+            r.warnings
+        );
+        assert_eq!(r.result(), "drift");
+    }
 }

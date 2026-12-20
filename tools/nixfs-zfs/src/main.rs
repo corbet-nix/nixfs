@@ -6,6 +6,11 @@
 //!
 //! The tool creates datasets. It never destroys, renames, unmounts, rolls back, promotes, sends or
 //! receives anything: those operations have no code path here.
+//!
+//! `converge --report` on the command line is a dry run: it holds only a read backend
+//! (`ReadZfs`) and changes nothing in any pool. The manifest's own `mode = "report"` (with
+//! `create = true`) is different: it creates missing datasets at boot and reports drift
+//! without repairing it, and keeps that meaning.
 
 mod canon;
 mod catalog;
@@ -35,6 +40,11 @@ usage:
                      [--keep-user-prefix PREFIX]... [--notes FILE] [--out FILE]
   nixfs-zfs nodes    --manifest FILE [--root DIR] [--check] [--write [--replace-hand-written] [--dry-run]] [--show DATASET|all]...
   nixfs-zfs --version
+
+--report on the command line is a dry run: it changes nothing in any pool (no create, set,
+inherit or mount), and lists what would be created, set or mounted instead. The manifest's
+own mode = \"report\" (with create = true) keeps its meaning: it creates missing datasets
+and reports drift without repairing it. --apply forces the manifest's apply behaviour.
 ";
 
 fn die(msg: &str) -> ExitCode {
@@ -154,43 +164,65 @@ fn converge(mut a: Args) -> Result<u8, String> {
         None => None,
     };
 
-    let backend: Box<dyn zfs::Zfs> = match &dump {
-        Some(path) => {
-            let t = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-            Box::new(zfs::DumpZfs::from_text(&t)?)
-        }
-        None => Box::new(zfs::RealZfs {
-            zfs: zfs_bin,
-            zpool: zpool_bin,
-            read_only,
-            timeout: Duration::from_secs(300),
-        }),
-    };
     let ro = read_only || dump.is_some();
     if ro && mode == Mode::Apply {
         return Err("apply mode cannot run read-only".into());
     }
 
     let started = status::now_secs();
-    let report = exec::run(
-        &manifest,
-        backend.as_ref(),
-        &policy,
-        exec::RunOptions {
-            mode,
-            create: create && !ro,
-            mount_created: mount_created && !ro,
-        },
-    );
+    // `--report` on the command line: a structural dry run. The report path receives only a
+    // `ReadZfs` handle (`exec::run_report` takes `&dyn ReadZfs`), so it cannot reach a
+    // mutating call — create, set, inherit and mount are not in its trait. The manifest's own
+    // `mode = "report"` (no CLI flag) keeps its current meaning and goes through `exec::run`:
+    // it creates missing datasets at boot and reports drift without repairing it.
+    let report = if force_report {
+        let backend: Box<dyn zfs::ReadZfs> = match &dump {
+            Some(path) => {
+                let t = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+                Box::new(zfs::DumpZfs::from_text(&t)?)
+            }
+            None => Box::new(zfs::RealZfs {
+                zfs: zfs_bin,
+                zpool: zpool_bin,
+                read_only: true,
+                timeout: Duration::from_secs(300),
+            }),
+        };
+        exec::run_report(&manifest, backend.as_ref(), &policy, create)
+    } else {
+        let backend: Box<dyn zfs::WriteZfs> = match &dump {
+            Some(path) => {
+                let t = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+                Box::new(zfs::DumpZfs::from_text(&t)?)
+            }
+            None => Box::new(zfs::RealZfs {
+                zfs: zfs_bin,
+                zpool: zpool_bin,
+                read_only,
+                timeout: Duration::from_secs(300),
+            }),
+        };
+        exec::run(
+            &manifest,
+            backend.as_ref(),
+            &policy,
+            exec::RunOptions {
+                mode,
+                create: create && !ro,
+                mount_created: mount_created && !ro,
+            },
+        )
+    };
     let finished = status::now_secs();
 
     let info = status::RunInfo {
         started,
         finished,
         mode,
-        create_enabled: create && !ro,
-        read_only: ro,
+        create_enabled: if force_report { false } else { create && !ro },
+        read_only: ro || force_report,
         host: status::hostname(),
+        dry_run: force_report,
     };
     let mut doc = status::to_json(&report, &manifest, &info);
     // The node check is report only: it never changes the result, the stamp or the exit code.
@@ -367,6 +399,11 @@ fn print_summary(r: &exec::Report, doc: &json::Json) {
         println!("CREATED {}", x.name);
     }
     for p in &r.plan.pools {
+        for c in &p.creates {
+            // Only a dry run (`--report`) leaves planned creations standing in the final plan:
+            // a converging run re-reads after creating and its final plan has none.
+            println!("WOULD-CREATE {}", c.name);
+        }
         for m in &p.missing {
             println!("MISSING {} ({})", m.name, m.reason);
         }

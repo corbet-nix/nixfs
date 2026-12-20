@@ -52,7 +52,9 @@ hazard.
   ever created.
 - **converge service**: a oneshot systemd unit (plus an optional timer) that
   creates missing datasets, reports drift, and repairs mutable drift only when
-  `mode = "apply"`.
+  `mode = "apply"`. `nixfs-zfs converge --report` on the command line is a dry run that
+  changes nothing (it holds only a read backend); the manifest's own `mode = "report"`
+  still creates missing datasets at boot.
 
 Evaluation fails on an unknown demanded name, or on a creation-time property
 (`casesensitivity`, `normalization`, `utf8only`, `acltype`) that is not

@@ -16,6 +16,7 @@ rustPlatform.buildRustPackage {
       ../tools/nixfs-zfs/Cargo.toml
       ../tools/nixfs-zfs/Cargo.lock
       ../tools/nixfs-zfs/src
+      ../tools/nixfs-zfs/tests/report_e2e.rs
       ../lib/zfs-policy.json
     ];
   };

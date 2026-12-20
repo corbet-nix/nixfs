@@ -94,7 +94,8 @@ plus an optional timer. Create-only, refuses on doubt.
 
 | Situation | Behaviour |
 |---|---|
-| dataset missing, `create=auto` | `zfs create -u` with the dataset's own catalog properties **and the creation-time properties and `acltype` set explicitly** (effective values), parent first; volumes use `zfs create -V <volsize>` and add `-s` when `sparse` is set; reads the creation-time properties back and reports `created-wrong` if they differ |
+| dataset missing, `create=auto` | `zfs create -u` with the dataset's own catalog properties **and the creation-time properties and `acltype` set explicitly** (effective values), parent first; volumes use `zfs create -V <volsize>` and add `-s` when `sparse` is set; reads the creation-time properties back and reports `created-wrong` if they differ. With `--report` on the command line instead: listed as `WOULD-CREATE` (and `wouldCreate` in the status JSON), nothing is created |
+| `converge --report` (command line) | a dry run: the report path holds only a read backend, so it cannot reach a mutating call (no create, set, inherit or mount). What would be created, set, inherited or mounted is listed in full. The manifest's own `mode = "report"` with `create = true` keeps its meaning (creates missing datasets at boot, reports drift) and does not go through this path |
 | dataset missing, `create=manual` | reported, never created |
 | missing parent that is not demanded | created from the catalog first (the closure contains it) |
 | property differs, mutable and on the allow-list | **report-only mode (default): reported, not changed.** `apply` mode: `zfs set` (or `zfs inherit` when the catalog inherits and the live value is local), then re-read and verify |
@@ -185,7 +186,16 @@ nixfs-zfs catalog  --pool NAME --dump FILE [--zpool-dump FILE] [--runtime-subtre
                    [--keep-user-prefix PREFIX]... [--notes FILE] [--out FILE]
 ```
 
-`--read-only` makes every mutating call fail inside the tool; `--from-dump` reads a recording
+`--report` is a dry run that cannot reach a mutating call: the report path holds only a read
+backend (`ReadZfs`), while the converging path holds `WriteZfs`. It lists what would be created
+(`WOULD-CREATE` / `wouldCreate`), set or inherited (the drift actions) or mounted (`would mount ...`
+warnings) and changes nothing. A planned creation uses the same create decision as a converging
+run (`manifest.create && !--no-create`): with creation disabled the datasets are reported missing
+(`creation is disabled`) with no `WOULD-CREATE`, exactly as before; with it enabled they are listed
+in full. A dataset planned for creation is still missing now, so `counts.missing`, the per-pool
+result and the `missing` prometheus gauge keep counting it, with `wouldCreate` in addition. The
+manifest's own `mode = "report"` keeps its meaning: it creates missing datasets at boot and reports
+drift without repairing it. `--read-only` makes every mutating call fail inside the tool; `--from-dump` reads a recording
 (`zfs get -H -p -o name,property,value,source all -r POOL`) instead of a pool, which is how a catalog is
 checked against a recorded pool offline. Exit status: 0 converged or drift only reported, 1 drift with
 `--fail-on-drift`, 2 refusal or error, 3 usage.
@@ -194,10 +204,14 @@ checked against a recorded pool offline. Exit status: 0 converged or drift only 
 
 `result` is `ok`, `drift`, `refused` or `error`. `counts` holds `closure`, `demanded`, `present`,
 `missing`, `created`, `driftMutable`, `driftManual`, `driftImmutable`, `driftInherited` (consequences of an
-ancestor's drift, not counted as roots), `applied`, `presentUndemanded`, `unexpected`, `refusals`, `errors`.
+ancestor's drift, not counted as roots), `applied`, `presentUndemanded`, `unexpected`, `refusals`, `errors`,
+and (in a dry run) `wouldCreate`.
 Lists: `created`, `applied` (with `verified`), `missing` (with the reason), `drift` (dataset, property,
 want, have, source, class, root, action), `presentUndemanded`, `unexpected`, `refusals`, `errors`,
-`warnings`, `notes`; per pool the health and result. `manifestId` is the digest Nix computed for the
+`warnings`, `notes`; per pool the health and result. A `converge --report` dry run additionally sets
+`dryRun: true`, `createEnabled: false`, `wouldCreate` (the names that would be created) and leaves
+`created` empty; a planned creation also stays in `missing` (it is missing now), so `counts.missing`
+and the `missing` gauge are unchanged and `wouldCreate` comes in addition. `manifestId` is the digest Nix computed for the
 manifest, so a status can be matched to the configuration that produced it.
 
 ### Verified

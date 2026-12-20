@@ -30,7 +30,10 @@ pub struct CreateSpec {
     pub props: Vec<(String, String)>,
 }
 
-pub trait Zfs {
+/// The read half of the backend: listing and reading properties, nothing that writes.
+/// A dry run (`converge --report`) holds a handle of this type only, so it structurally
+/// cannot reach a mutating call: there is no method to call.
+pub trait ReadZfs {
     /// `Ok(None)` when the pool does not exist or is not imported.
     fn pool_health(&self, pool: &str) -> Result<Option<String>, String>;
     /// Each named dataset and its DIRECT children, one level only (`zfs list -d 1`): name -> "filesystem" | "volume". Never
@@ -42,11 +45,22 @@ pub trait Zfs {
     /// Does this OpenZFS know the property?
     fn supported(&self, pool: &str, prop: &str) -> Result<bool, String>;
     fn get(&self, names: &[String], props: &[String]) -> Result<Props, String>;
+}
+
+/// The write half of the backend, reachable only from a converging run.
+pub trait WriteZfs: ReadZfs {
     fn create(&self, spec: &CreateSpec) -> Result<(), String>;
     fn set(&self, name: &str, prop: &str, value: &str) -> Result<(), String>;
     fn inherit(&self, name: &str, prop: &str) -> Result<(), String>;
     fn mount(&self, name: &str) -> Result<(), String>;
 }
+
+/// Everything a converging run may hold: reads plus the mutating calls.
+#[allow(dead_code)]
+pub trait Zfs: WriteZfs {}
+
+#[allow(dead_code)]
+impl<T: WriteZfs> Zfs for T {}
 
 // ---------------------------------------------------------------------------------------------
 // The real thing
@@ -181,7 +195,7 @@ pub fn parse_get_output(text: &str) -> Result<Props, String> {
     Ok(props)
 }
 
-impl Zfs for RealZfs {
+impl ReadZfs for RealZfs {
     fn pool_health(&self, pool: &str) -> Result<Option<String>, String> {
         let o = self.run(
             &self.zpool,
@@ -294,7 +308,9 @@ impl Zfs for RealZfs {
         }
         Ok(all)
     }
+}
 
+impl WriteZfs for RealZfs {
     fn create(&self, spec: &CreateSpec) -> Result<(), String> {
         self.guard()?;
         let mut args = vec![s("create")];
@@ -352,7 +368,7 @@ impl DumpZfs {
     }
 }
 
-impl Zfs for DumpZfs {
+impl ReadZfs for DumpZfs {
     fn pool_health(&self, pool: &str) -> Result<Option<String>, String> {
         Ok(self.props.contains_key(pool).then(|| "ONLINE".to_string()))
     }
@@ -401,7 +417,9 @@ impl Zfs for DumpZfs {
         }
         Ok(out)
     }
+}
 
+impl WriteZfs for DumpZfs {
     fn create(&self, _: &CreateSpec) -> Result<(), String> {
         Err("a recorded pool is read-only".into())
     }

@@ -54,6 +54,8 @@ pub struct RunInfo {
     pub mode: Mode,
     pub create_enabled: bool,
     pub read_only: bool,
+    /// A `converge --report` dry run: nothing was (or could be) changed.
+    pub dry_run: bool,
     pub host: String,
 }
 
@@ -71,9 +73,12 @@ pub fn to_json(r: &Report, m: &Manifest, info: &RunInfo) -> Json {
     let (mut mutable, mut manual, mut immutable, mut inherited) = (0usize, 0usize, 0usize, 0usize);
     let mut present = 0usize;
     for p in &r.plan.pools {
+        // Planned creations count too: a dataset that is still to be created is drift, not ok.
+        // (In a dry run it is also in `missing`, see `plan()`; the creates check keeps this
+        // correct for any plan that carries creates without the missing row.)
         let result = if p.refusal.is_some() || !p.refused_datasets.is_empty() {
             "refused"
-        } else if p.drift.iter().any(|d| d.root) || !p.missing.is_empty() {
+        } else if p.drift.iter().any(|d| d.root) || !p.missing.is_empty() || !p.creates.is_empty() {
             "drift"
         } else {
             "ok"
@@ -174,11 +179,17 @@ pub fn to_json(r: &Report, m: &Manifest, info: &RunInfo) -> Json {
         })
         .collect();
 
+    let would_create: Vec<Json> = r
+        .would_create()
+        .iter()
+        .map(|c| Json::str(c.name.as_str()))
+        .collect();
     let counts = Json::obj()
         .with("closure", m.datasets.len())
         .with("demanded", m.datasets.iter().filter(|d| d.demanded).count())
         .with("present", present)
         .with("missing", missing.len())
+        .with("wouldCreate", would_create.len())
         .with("created", r.created.len())
         .with("driftMutable", mutable)
         .with("driftManual", manual)
@@ -205,6 +216,8 @@ pub fn to_json(r: &Report, m: &Manifest, info: &RunInfo) -> Json {
         )
         .with("createEnabled", info.create_enabled)
         .with("readOnly", info.read_only)
+        .with("dryRun", info.dry_run)
+        .with("wouldCreate", Json::Arr(would_create))
         .with("manifestId", m.id.as_str())
         .with("startedAt", rfc3339(info.started))
         .with("finishedAt", rfc3339(info.finished))
@@ -269,6 +282,7 @@ pub fn to_prometheus(status: &Json) -> String {
     for (label, key) in [
         ("present", "present"),
         ("missing", "missing"),
+        ("would_create", "wouldCreate"),
         ("created", "created"),
         ("present_undemanded", "presentUndemanded"),
         ("unexpected", "unexpected"),

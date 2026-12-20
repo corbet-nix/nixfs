@@ -8,7 +8,7 @@ use crate::exec::{run, RunOptions};
 use crate::model::{Manifest, Mode};
 use crate::plan::{gather, plan, Options, Snapshot, LIST_BATCH};
 use crate::policy::Policy;
-use crate::zfs::{RealZfs, Zfs};
+use crate::zfs::{ReadZfs, RealZfs};
 use std::time::Duration;
 
 const POOL: &str = "tank";

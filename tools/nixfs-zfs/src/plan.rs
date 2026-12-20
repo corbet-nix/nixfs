@@ -5,7 +5,7 @@
 use crate::canon::{canon, parse_size};
 use crate::model::{Dataset, Manifest};
 use crate::policy::Policy;
-use crate::zfs::{CreateSpec, Props, Zfs};
+use crate::zfs::{CreateSpec, Props, ReadZfs};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,7 +94,7 @@ pub const LIST_BATCH: usize = 100;
 /// The cost is bounded by the declared tree: about one listing per level and 100 datasets, never a walk of the whole pool.
 /// A declared dataset below a runtime row (a hand-written catalog may have one) is looked up by name, one listing each.
 /// The result is what a recursive listing would give, minus everything below a runtime row that no row declares.
-pub fn read_live(m: &Manifest, zfs: &dyn Zfs, pool: &str) -> Result<BTreeMap<String, String>, String> {
+pub fn read_live(m: &Manifest, zfs: &dyn ReadZfs, pool: &str) -> Result<BTreeMap<String, String>, String> {
     let mut live: BTreeMap<String, String> = BTreeMap::new();
     let mut listed: BTreeSet<String> = BTreeSet::new();
     let mut level: Vec<String> = vec![pool.to_string()];
@@ -127,7 +127,7 @@ pub fn read_live(m: &Manifest, zfs: &dyn Zfs, pool: &str) -> Result<BTreeMap<Str
 
 /// Read everything the planner needs. Read-only. A pool that is missing or unhealthy is recorded
 /// and not read further.
-pub fn gather(m: &Manifest, zfs: &dyn Zfs) -> Result<Snapshot, String> {
+pub fn gather(m: &Manifest, zfs: &dyn ReadZfs) -> Result<Snapshot, String> {
     let mut health = BTreeMap::new();
     let mut live = BTreeMap::new();
     let mut ok_pools: Vec<&String> = Vec::new();
@@ -171,10 +171,9 @@ pub fn gather(m: &Manifest, zfs: &dyn Zfs) -> Result<Snapshot, String> {
     // read it so the plan can report that drift even though the catalog states nothing.
     if m.datasets.iter().any(|d| d.sparse && d.is_volume())
         && !unsupported.contains("refreservation")
+        && !props_wanted.iter().any(|p| p == "refreservation")
     {
-        if !props_wanted.iter().any(|p| p == "refreservation") {
-            props_wanted.push("refreservation".to_string());
-        }
+        props_wanted.push("refreservation".to_string());
     }
     let mut names: Vec<String> = Vec::new();
     for d in &m.datasets {
@@ -289,6 +288,14 @@ pub fn plan(m: &Manifest, snap: &Snapshot, policy: &Policy, opts: &Options) -> P
                         });
                     } else {
                         available.insert(d.name.clone());
+                        // Still missing now, whatever `run` will do about it: a converging run
+                        // re-reads after creating, so its final plan has no creates and no such
+                        // missing rows; a dry run (`run_report`) keeps both, so its per-pool
+                        // result and missing count match a run that cannot create.
+                        pp.missing.push(Missing {
+                            name: d.name.clone(),
+                            reason: "missing; it would be created".into(),
+                        });
                         pp.creates.push(create_spec(d, policy));
                     }
                 }

@@ -48,6 +48,12 @@
       # The declarative ZFS dataset plane (a separate concern from the toolchain, so it is not part
       # of `default`): a catalog, per-machine demand, and a create-only convergence service.
       nixosModules.zfs = ./modules/zfs.nix;
+
+      # The volume-root guard: empty mount points of declared volume roots are made
+      # immutable while their volume is absent, on either backend.
+      nixosModules.volume-guard = ./modules/volume-guard.nix;
+      systemManagerModules.volume-guard = ./modules/volume-guard.nix;
+
       nixosModules.default = self.nixosModules.nixfs;
       systemManagerModules.nixfs = ./modules/arch.nix;
       systemManagerModules.default = self.systemManagerModules.nixfs;
@@ -92,6 +98,7 @@
           inherit lib nixpkgs system;
           nixosModule = self.nixosModules.nixfs;
           zfsModule = self.nixosModules.zfs;
+          volumeGuardModule = self.nixosModules.volume-guard;
           archModule = self.systemManagerModules.nixfs;
           systemManagerLib = system-manager.lib;
         }

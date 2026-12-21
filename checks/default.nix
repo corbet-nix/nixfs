@@ -35,6 +35,7 @@
   system,
   nixosModule,
   zfsModule,
+  volumeGuardModule,
   archModule,
   systemManagerLib,
 }:
@@ -180,9 +181,21 @@ let
     inherit (fixtures) check;
   };
 
+  volumeGuardChecks = import ./volume-guard.nix {
+    inherit
+      lib
+      nixpkgs
+      system
+      systemManagerLib
+      volumeGuardModule
+      ;
+    inherit (fixtures) check;
+  };
+
   results =
     zfsChecks
     ++ treeChecks
+    ++ volumeGuardChecks
     ++ catalogueChecks
     ++ defaultsChecks
     ++ filesystemsChecks

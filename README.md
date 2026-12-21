@@ -185,6 +185,27 @@ enabled on the host (`config.boot.zfs.enabled`).
 | `nixfs.zfs.properties` | attribute set of attribute set of string | read-only | Effective properties (after inheritance) of every catalog dataset. |
 | `nixfs.zfs.disko` | attribute set of attribute set | read-only | Per pool, the install-time rendering for `disko.devices.zpool.<pool>`. |
 
+### `nixfs.volumeGuard.*`
+
+Defined in `modules/volume-guard.nix`. While a declared volume is absent it
+is absent underneath its mount point, and anything can write into that
+empty directory, so data meant for the volume lands on the underlying
+filesystem instead. The module sets the immutable attribute (`chattr +i`)
+on the empty directory under each declared volume root: writes then fail
+with `EPERM` while the volume is absent, but a mount over it still works.
+Entries in `paths` are reached through a plain (non-recursive) bind of `/`,
+so the directory underneath a mounted volume is the one guarded; entries in
+`directPaths` are reached directly, for mount points inside a tree that is
+itself reached directly. Missing directories are created (`0755`);
+non-directories and non-empty directories are skipped and reported in
+`/run/volume-guard.status`; the helper always exits `0`.
+
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixfs.volumeGuard.enable` | boolean | `false` | Make empty volume-root mount points immutable while their volume is absent. |
+| `nixfs.volumeGuard.paths` | list of string | `[ ]` | Absolute volume roots reached through the bind view, for example `[ "/tank" "/cold" ]`. `"/"` and relative paths are refused. |
+| `nixfs.volumeGuard.directPaths` | list of string | `[ ]` | Absolute volume roots reached directly, for example `[ "/tank/containers/work/cold" ]`. `"/"` and relative paths are refused. |
+
 ## Outputs
 
 | Output | Contents |
@@ -193,6 +214,7 @@ enabled on the host (`config.boot.zfs.enabled`).
 | `nixosModules.nixfs`, `nixosModules.default` | NixOS backend: installs every selected entry from nixpkgs via `environment.systemPackages`. |
 | `systemManagerModules.nixfs`, `systemManagerModules.default` | system-manager backend: publishes pacman/AUR names and installs from nixpkgs only `unavailableOnArch`. |
 | `nixosModules.zfs` | The declarative ZFS dataset plane, converge service and timer. |
+| `nixosModules.volume-guard`, `systemManagerModules.volume-guard` | Empty volume-root mount points made immutable while their volume is absent. |
 | `lib.catalogue` | The filesystem and tool catalogue (data). |
 | `lib.resolve` | `archPackages`, `aurPackages` and `unavailableOnArch` over a selection. |
 | `lib.allFilesystems` | Every filesystem name the catalogue knows. |
@@ -222,8 +244,8 @@ to the modules and packages above.
 
 ## Checks and tests
 
-`checks.<system>.eval-tests` is a single derivation containing 87 eval-time
-assertions, 49 for the toolchain and 38 for the ZFS dataset plane. `nix flake
+`checks.<system>.eval-tests` is a single derivation containing 120 eval-time
+assertions, 19 of them covering the volume guard on both backends. `nix flake
 check` builds it. Nothing in this suite boots a machine; every assertion is an
 evaluation-time property.
 
@@ -258,6 +280,12 @@ every refusal rule, closure construction, manifest shape and digest, disko
 rendering, and the module evaluated through NixOS's `eval-config` (service and
 timer, report default, boot ordering, timeout, `create`, `apply`, `applyOnly`,
 `beforeMount`, `mountCreated`, `interval`, disko exposure, and disabled).
+
+Volume-guard assertions cover the module through both NixOS and
+system-manager: disabled by default and no unit while no paths are declared;
+the rendered oneshot unit (ordering, `restartIfChanged`, and the paths with
+`--direct` in `ExecStart`, in order); and the refusal of relative paths and
+of `"/"` in both path lists on both backends.
 
 Other test layers:
 

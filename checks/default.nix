@@ -35,6 +35,7 @@
   system,
   nixosModule,
   zfsModule,
+  zfsArchModule,
   volumeGuardModule,
   archModule,
   systemManagerLib,
@@ -171,9 +172,11 @@ let
       pkgs
       nixpkgs
       system
+      systemManagerLib
       ;
     inherit (fixtures) check;
     nixosModule = zfsModule;
+    archModule = zfsArchModule;
   };
 
   treeChecks = import ./tree.nix {

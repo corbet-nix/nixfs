@@ -2,7 +2,8 @@
 # checks/zfs.nix
 #
 # EVAL-TIME tests of the declarative ZFS dataset plane: ../lib/zfs.nix on its own, then
-# ../modules/zfs.nix evaluated through NixOS's own eval-config. Nothing here touches a pool; the
+# ../modules/zfs.nix evaluated through NixOS's own eval-config and ../modules/zfs-arch.nix
+# through system-manager's makeSystemConfig. Nothing here touches a pool; the
 # claims under test are about what is accepted, what is refused at build time, and what is rendered
 # for the converge tool. The tool and the pool behaviour are tested by `cargo test` and the VM tests.
 {
@@ -10,8 +11,10 @@
   pkgs,
   nixpkgs,
   system,
+  systemManagerLib,
   check,
   nixosModule,
+  archModule,
 }:
 
 let
@@ -74,6 +77,72 @@ let
   };
   svc = good.systemd.services.nixfs-zfs-converge;
   manifestJson = builtins.fromJSON (builtins.readFile good.nixfs.zfs.manifestFile);
+
+  # ── kick, dryRun and the system-manager backend ────────────────────────────────────────────
+  kickGood = evalZfs {
+    nixfs.zfs = {
+      enable = true;
+      kick = true;
+      beforeMount = false;
+      demand = [ "tank/data/app1" ];
+    };
+  };
+  kickSvc = kickGood.systemd.services.nixfs-zfs-converge;
+  kickUnit = kickGood.systemd.services.nixfs-zfs-converge-kick;
+
+  dryGood = evalZfs {
+    nixfs.zfs = {
+      enable = true;
+      dryRun = true;
+      mode = "report";
+      create = false;
+      demand = [ "tank/data/app1" ];
+    };
+  };
+  dryExec = dryGood.systemd.services.nixfs-zfs-converge.serviceConfig.ExecStart;
+
+  evalSmZfs =
+    extra:
+    (systemManagerLib.makeSystemConfig {
+      modules = [
+        archModule
+        {
+          nixfs.zfs = {
+            enable = true;
+            catalogs = [ fixture ];
+          };
+        }
+        extra
+        { nixpkgs.hostPlatform = system; }
+      ];
+    }).config;
+
+  # system-manager may either leave a failing assertion in the list or throw
+  # the assertion failure while the config is forced; either is a refusal.
+  smAssertionFails =
+    extra:
+    let
+      attempted = builtins.tryEval (builtins.deepSeq (evalSmZfs extra).assertions true);
+    in
+    !attempted.success || lib.any (a: !a.assertion) (evalSmZfs extra).assertions;
+
+  smGood = evalSmZfs {
+    nixfs.zfs = {
+      create = false;
+      dryRun = true;
+      mode = "report";
+      after = [ "zfs-mount.service" ];
+      ioSchedulingClass = "idle";
+      interval = null;
+      onBootSec = "10min";
+      onUnitActiveSec = "1h";
+      randomizedDelaySec = "5min";
+      demand = [ "tank/data/app1" ];
+    };
+  };
+  smSvc = smGood.systemd.services.nixfs-zfs-converge;
+  smExec = smSvc.serviceConfig.ExecStart;
+  smTimer = smGood.systemd.timers.nixfs-zfs-converge;
 in
 [
   # ── policy ──
@@ -294,81 +363,85 @@ in
         };
       } == [ ]
   ) "airbag rules")
-  (check "zfs: a guarantee dataset may carry a refreservation floor, never a ceiling, never a plain reservation, and it must mount" (
-    z.catalogErrors {
-      "p" = {
-        guarantee = true;
-        properties = {
-          mountpoint = "/p";
-          refreservation = "5G";
-        };
-      };
-    } == [ ]
-    && has "no quotas" (
+  (check
+    "zfs: a guarantee dataset may carry a refreservation floor, never a ceiling, never a plain reservation, and it must mount"
+    (
       z.catalogErrors {
         "p" = {
           guarantee = true;
           properties = {
             mountpoint = "/p";
-            quota = "10G";
+            refreservation = "5G";
           };
         };
-      }
-    )
-    && has "no quotas" (
-      z.catalogErrors {
-        "p" = {
-          guarantee = true;
-          properties = {
-            mountpoint = "/p";
-            refquota = "10G";
+      } == [ ]
+      && has "no quotas" (
+        z.catalogErrors {
+          "p" = {
+            guarantee = true;
+            properties = {
+              mountpoint = "/p";
+              quota = "10G";
+            };
           };
-        };
-      }
-    )
-    && has "not a guarantee dataset" (
-      z.catalogErrors {
-        "p" = {
-          guarantee = true;
-          properties = {
-            mountpoint = "/p";
-            reservation = "5G";
+        }
+      )
+      && has "no quotas" (
+        z.catalogErrors {
+          "p" = {
+            guarantee = true;
+            properties = {
+              mountpoint = "/p";
+              refquota = "10G";
+            };
           };
-        };
-      }
+        }
+      )
+      && has "not a guarantee dataset" (
+        z.catalogErrors {
+          "p" = {
+            guarantee = true;
+            properties = {
+              mountpoint = "/p";
+              reservation = "5G";
+            };
+          };
+        }
+      )
+      && has "not a guarantee dataset" (
+        z.catalogErrors {
+          "p" = {
+            properties.refreservation = "5G";
+          };
+        }
+      )
+      && has "both airbag and guarantee" (
+        z.catalogErrors {
+          "p" = {
+            airbag = true;
+            guarantee = true;
+            properties.mountpoint = "none";
+          };
+        }
+      )
+      && has "must mount" (
+        z.catalogErrors {
+          "p" = {
+            guarantee = true;
+            properties.mountpoint = "none";
+          };
+        }
+      )
+      && has "guarantee must be a boolean" (
+        z.catalogErrors {
+          "p" = {
+            guarantee = "yes";
+          };
+        }
+      )
     )
-    && has "not a guarantee dataset" (
-      z.catalogErrors {
-        "p" = {
-          properties.refreservation = "5G";
-        };
-      }
-    )
-    && has "both airbag and guarantee" (
-      z.catalogErrors {
-        "p" = {
-          airbag = true;
-          guarantee = true;
-          properties.mountpoint = "none";
-        };
-      }
-    )
-    && has "must mount" (
-      z.catalogErrors {
-        "p" = {
-          guarantee = true;
-          properties.mountpoint = "none";
-        };
-      }
-    )
-    && has "guarantee must be a boolean" (
-      z.catalogErrors {
-        "p" = {
-          guarantee = "yes";
-        };
-      }
-    )
-  ) "guarantee rules")
+    "guarantee rules"
+  )
   (check "zfs: a boolean where a string belongs, an unknown enum value and a mistyped key are refused"
     (
       has "non-empty string" (
@@ -624,31 +697,91 @@ in
     )
     "beforeMount=false"
   )
-  (check "zfs module: the start timeout is 2 min when the unit sits before zfs-mount, 10 min when it does not, and follows an override" (
-    let
-      before = evalZfs { nixfs.zfs.demand = [ "tank/data/app1" ]; };
-      after = evalZfs {
-        nixfs.zfs = {
-          beforeMount = false;
-          demand = [ "tank/data/app1" ];
+  (check
+    "zfs module: the start timeout is 2 min when the unit sits before zfs-mount, 10 min when it does not, and follows an override"
+    (
+      let
+        before = evalZfs { nixfs.zfs.demand = [ "tank/data/app1" ]; };
+        after = evalZfs {
+          nixfs.zfs = {
+            beforeMount = false;
+            demand = [ "tank/data/app1" ];
+          };
         };
-      };
-      custom = evalZfs {
-        nixfs.zfs = {
-          timeoutStartSec = "5min";
-          demand = [ "tank/data/app1" ];
+        custom = evalZfs {
+          nixfs.zfs = {
+            timeoutStartSec = "5min";
+            demand = [ "tank/data/app1" ];
+          };
         };
-      };
-      t = c: c.systemd.services.nixfs-zfs-converge.serviceConfig.TimeoutStartSec;
-    in
-    t before == "2min" && t after == "10min" && t custom == "5min"
-  ) "timeoutStartSec")
+        t = c: c.systemd.services.nixfs-zfs-converge.serviceConfig.TimeoutStartSec;
+      in
+      t before == "2min" && t after == "10min" && t custom == "5min"
+    )
+    "timeoutStartSec"
+  )
   (check "zfs module: the disko rendering is exposed per pool and the module writes no disko option" (
     good.nixfs.zfs.disko.tank.datasets."sys/root".mountpoint == "/" && !(good ? disko)
   ) "disko.tank")
   (check "zfs module: disabled, it adds nothing" (
     let
       c = evalZfs { nixfs.zfs.enable = lib.mkForce false; };
+    in
+    !(c.systemd.services ? nixfs-zfs-converge) && !(c.systemd.timers ? nixfs-zfs-converge)
+  ) "enable=false")
+  (check
+    "zfs module: kick takes the converge unit off every boot target and queues it from a RemainAfterExit oneshot"
+    (
+      kickSvc.wantedBy == [ ]
+      && kickUnit.serviceConfig.Type == "oneshot"
+      && kickUnit.serviceConfig.RemainAfterExit == true
+      && kickUnit.stopIfChanged == false
+      && kickUnit.wantedBy == [ "multi-user.target" ]
+      && lib.hasInfix "systemctl start --no-block nixfs-zfs-converge.service" kickUnit.serviceConfig.ExecStart
+      && lib.elem kickSvc.serviceConfig.ExecStart kickUnit.restartTriggers
+    )
+    "kick ExecStart=${kickUnit.serviceConfig.ExecStart}"
+  )
+  (check "zfs module: kick cannot be combined with beforeMount" (buildFails {
+    nixfs.zfs = {
+      kick = true;
+      beforeMount = true;
+      demand = [ "tank/data/app1" ];
+    };
+  }) "kick + beforeMount")
+  (check "zfs module: dryRun passes --report and, with create=false, --no-create" (
+    lib.hasInfix "--report" dryExec && lib.hasInfix "--no-create" dryExec
+  ) "ExecStart=${dryExec}")
+  (check "zfs module: dryRun cannot be combined with mode = \"apply\"" (buildFails {
+    nixfs.zfs = {
+      dryRun = true;
+      mode = "apply";
+      demand = [ "tank/data/app1" ];
+    };
+  }) "dryRun + apply")
+  (check
+    "zfs system-manager: a valid report-only config evaluates with distro binaries, monotonic timers and idle I/O"
+    (
+      !(lib.any (a: !a.assertion) smGood.assertions)
+      && lib.hasInfix "--zfs /usr/bin/zfs" smExec
+      && lib.hasInfix "--zpool /usr/bin/zpool" smExec
+      && lib.hasInfix "--report" smExec
+      && lib.hasInfix "--no-create" smExec
+      && smSvc.serviceConfig.IOSchedulingClass == "idle"
+      && smSvc.wantedBy == [ ]
+      && smTimer.timerConfig.OnBootSec == "10min"
+      && smTimer.timerConfig.OnUnitActiveSec == "1h"
+      && smTimer.timerConfig.RandomizedDelaySec == "5min"
+      && !(smTimer.timerConfig ? OnCalendar)
+    )
+    "ExecStart=${smExec}"
+  )
+  (check "zfs system-manager: an unknown demand leaves a failing assertion" (smAssertionFails {
+    nixfs.zfs.demand = [ "tank/data/nope" ];
+  }) "unknown demand")
+  (check "zfs system-manager: disabled, it adds neither service nor timer" (
+    let
+      c = evalSmZfs { nixfs.zfs.enable = lib.mkForce false; };
     in
     !(c.systemd.services ? nixfs-zfs-converge) && !(c.systemd.timers ? nixfs-zfs-converge)
   ) "enable=false")
@@ -672,9 +805,29 @@ in
     m.docs."tank/data".purpose == "the data"
     && m.nodes.check
     && z.checkDocs { inherit catalog docs; } == [ ]
-    && has "not a dataset" (z.checkDocs { inherit catalog; docs."tank/none" = { }; })
-    && has "unknown key" (z.checkDocs { inherit catalog; docs."tank/data".color = "red"; })
-    && has "content must be" (z.checkDocs { inherit catalog; docs."tank/data".content = "maybe"; })
-    && has "plain names" (z.checkDocs { inherit catalog; docs."tank/data".allow = [ "a/b" ]; })
+    && has "not a dataset" (
+      z.checkDocs {
+        inherit catalog;
+        docs."tank/none" = { };
+      }
+    )
+    && has "unknown key" (
+      z.checkDocs {
+        inherit catalog;
+        docs."tank/data".color = "red";
+      }
+    )
+    && has "content must be" (
+      z.checkDocs {
+        inherit catalog;
+        docs."tank/data".content = "maybe";
+      }
+    )
+    && has "plain names" (
+      z.checkDocs {
+        inherit catalog;
+        docs."tank/data".allow = [ "a/b" ];
+      }
+    )
   ) "docs")
 ]

@@ -56,6 +56,14 @@ hazard.
   changes nothing (it holds only a read backend); the manifest's own `mode = "report"`
   still creates missing datasets at boot.
 
+The same plane runs on NixOS (`nixosModules.zfs`, userland from
+`config.boot.zfs.package`) and under system-manager (`systemManagerModules.zfs`,
+distro `/usr/bin/zfs` and `/usr/bin/zpool`, so userland matches the loaded kernel
+module there too). On a host with a large pool, `nixfs.zfs.kick = true` keeps a
+configuration switch from waiting for convergence: the converge unit leaves every
+boot target and a `RemainAfterExit` kick unit queues it with
+`systemctl start --no-block` at boot and whenever its command line changes.
+
 Evaluation fails on an unknown demanded name, or on a creation-time property
 (`casesensitivity`, `normalization`, `utf8only`, `acltype`) that is not
 fully specified after inheritance. The service never destroys, renames or
@@ -155,8 +163,9 @@ Defined in `modules/nixfs.nix`.
 
 ### `nixfs.zfs.*`
 
-Defined in `modules/zfs.nix`. The service, timer and computed values are only
-configured when `nixfs.zfs.enable` is true; the module also asserts that ZFS is
+Defined in `modules/zfs-common.nix`; `modules/zfs.nix` (NixOS) and
+`modules/zfs-arch.nix` (system-manager) are the two backends over it. The service, timer and computed values are only
+configured when `nixfs.zfs.enable` is true; on NixOS the module also asserts that ZFS is
 enabled on the host (`config.boot.zfs.enabled`).
 
 | Option | Type | Default | Purpose |
@@ -171,6 +180,15 @@ enabled on the host (`config.boot.zfs.enabled`).
 | `nixfs.zfs.applyOnly` | list of one of `"floor"` | `[ ]` | Restrict `apply` mode to the named drift classes. Empty means all mutable drift. Cannot be combined with `failOnDrift`. |
 | `nixfs.zfs.failOnDrift` | boolean | `false` | Make the unit fail when drift or a missing dataset remains. |
 | `nixfs.zfs.interval` | null or string | `"daily"` | Systemd calendar expression for the periodic run; `null` for boot-time only. |
+| `nixfs.zfs.onBootSec` | null or string | `null` | Monotonic timer `OnBootSec` (e.g. `"10min"`). The timer exists when any of `interval`, `onBootSec`, `onUnitActiveSec` is set. |
+| `nixfs.zfs.onUnitActiveSec` | null or string | `null` | Monotonic timer `OnUnitActiveSec` (e.g. `"1h"`), relative to the unit's last activation. |
+| `nixfs.zfs.randomizedDelaySec` | string | `"15m"` | `RandomizedDelaySec` added to each timer elapse. |
+| `nixfs.zfs.dryRun` | boolean | `false` | Pass `--report` (and `--no-create` when `create` is false), so the tool holds only its read backend and cannot mutate. Refused with `mode = "apply"`. |
+| `nixfs.zfs.kick` | boolean | `false` | Take the converge unit off every boot target and queue it without waiting via a `RemainAfterExit` kick unit (`systemctl start --no-block`, at boot and on command-line change). Refused with `beforeMount`. |
+| `nixfs.zfs.ioSchedulingClass` | null or one of `"none"`, `"realtime"`, `"best-effort"`, `"idle"` | `null` | `IOSchedulingClass` for the converge unit; `null` keeps the systemd default. |
+| `nixfs.zfs.wantedBy` | list of string | `[ "multi-user.target" ]` on NixOS, `[ ]` under system-manager | Boot targets that want the converge unit. Emptied when `kick` is true. |
+| `nixfs.zfs.zfsBin` | string | `config.boot.zfs.package`'s `zfs` on NixOS, `"/usr/bin/zfs"` under system-manager | Path to the `zfs` executable, passed as `--zfs`. |
+| `nixfs.zfs.zpoolBin` | string | `config.boot.zfs.package`'s `zpool` on NixOS, `"/usr/bin/zpool"` under system-manager | Path to the `zpool` executable, passed as `--zpool`. |
 | `nixfs.zfs.beforeMount` | boolean | `true` | Order the service before `zfs-mount.service`. |
 | `nixfs.zfs.mountCreated` | boolean | `!beforeMount` | After creating a dataset, mount exactly that dataset when its `canmount` is on and its mountpoint is a path other than `/`. |
 | `nixfs.zfs.after` | list of string | `[ ]` | Additional units that must have imported the pools before the service runs. |
@@ -213,7 +231,8 @@ non-directories and non-empty directories are skipped and reported in
 | `nixosModules.policy`, `systemManagerModules.policy` | Option surface and resolved selection; installs nothing. |
 | `nixosModules.nixfs`, `nixosModules.default` | NixOS backend: installs every selected entry from nixpkgs via `environment.systemPackages`. |
 | `systemManagerModules.nixfs`, `systemManagerModules.default` | system-manager backend: publishes pacman/AUR names and installs from nixpkgs only `unavailableOnArch`. |
-| `nixosModules.zfs` | The declarative ZFS dataset plane, converge service and timer. |
+| `nixosModules.zfs` | The declarative ZFS dataset plane, converge service and timer (NixOS backend). |
+| `systemManagerModules.zfs` | The same plane under system-manager (distro `/usr/bin/zfs` and `/usr/bin/zpool`). |
 | `nixosModules.volume-guard`, `systemManagerModules.volume-guard` | Empty volume-root mount points made immutable while their volume is absent. |
 | `lib.catalogue` | The filesystem and tool catalogue (data). |
 | `lib.resolve` | `archPackages`, `aurPackages` and `unavailableOnArch` over a selection. |
@@ -244,7 +263,7 @@ to the modules and packages above.
 
 ## Checks and tests
 
-`checks.<system>.eval-tests` is a single derivation containing 120 eval-time
+`checks.<system>.eval-tests` is a single derivation containing 127 eval-time
 assertions, 19 of them covering the volume guard on both backends. `nix flake
 check` builds it. Nothing in this suite boots a machine; every assertion is an
 evaluation-time property.
@@ -279,7 +298,10 @@ non-inherited properties, mountpoint derivation and volume property filtering),
 every refusal rule, closure construction, manifest shape and digest, disko
 rendering, and the module evaluated through NixOS's `eval-config` (service and
 timer, report default, boot ordering, timeout, `create`, `apply`, `applyOnly`,
-`beforeMount`, `mountCreated`, `interval`, disko exposure, and disabled).
+`beforeMount`, `mountCreated`, `interval`, disko exposure, and disabled), plus
+`kick` and `dryRun`, and the system-manager backend through
+`makeSystemConfig` (distro binaries, monotonic timers, idle I/O, refusals and
+disabled). The count is 127 in total; ZFS alone carries 45.
 
 Volume-guard assertions cover the module through both NixOS and
 system-manager: disabled by default and no unit while no paths are declared;

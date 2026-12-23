@@ -184,6 +184,11 @@ let
     inherit (fixtures) check;
   };
 
+  contentIntegrityChecks = import ./content-integrity.nix {
+    inherit lib pkgs;
+    inherit (fixtures) check;
+  };
+
   volumeGuardChecks = import ./volume-guard.nix {
     inherit
       lib
@@ -198,6 +203,7 @@ let
   results =
     zfsChecks
     ++ treeChecks
+    ++ contentIntegrityChecks
     ++ volumeGuardChecks
     ++ catalogueChecks
     ++ defaultsChecks

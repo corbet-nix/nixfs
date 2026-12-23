@@ -58,6 +58,10 @@
       nixosModules.volume-guard = ./modules/volume-guard.nix;
       systemManagerModules.volume-guard = ./modules/volume-guard.nix;
 
+      # Decoders that verify what a file holds, for a machine that ingests external archives.
+      # Not part of `default`.
+      nixosModules.content-integrity = ./modules/content-integrity.nix;
+
       nixosModules.default = self.nixosModules.nixfs;
       systemManagerModules.nixfs = ./modules/arch.nix;
       systemManagerModules.default = self.systemManagerModules.nixfs;

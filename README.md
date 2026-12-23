@@ -234,6 +234,7 @@ non-directories and non-empty directories are skipped and reported in
 | `nixosModules.zfs` | The declarative ZFS dataset plane, converge service and timer (NixOS backend). |
 | `systemManagerModules.zfs` | The same plane under system-manager (distro `/usr/bin/zfs` and `/usr/bin/zpool`). |
 | `nixosModules.volume-guard`, `systemManagerModules.volume-guard` | Empty volume-root mount points made immutable while their volume is absent. |
+| `nixosModules.content-integrity` | Decoders that verify file contents (PDF, raster images, camera RAW) and duplicate finders. |
 | `lib.catalogue` | The filesystem and tool catalogue (data). |
 | `lib.resolve` | `archPackages`, `aurPackages` and `unavailableOnArch` over a selection. |
 | `lib.allFilesystems` | Every filesystem name the catalogue knows. |

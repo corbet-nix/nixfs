@@ -138,7 +138,7 @@ let
   # whole system closure.
   nixosBuildFails =
     extraConfig:
-    !(builtins.tryEval (builtins.seq (evalNixos extraConfig).system.build.toplevel true)).success;
+    !(builtins.tryEval (builtins.seq (evalNixos extraConfig).system.build.toplevel.drvPath true)).success;
 
   # ── system-manager backend ───────────────────────────────────────────────────────────────
   evalSm =

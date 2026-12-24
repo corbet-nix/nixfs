@@ -63,7 +63,7 @@ let
       ];
     }).config;
   buildFails =
-    extra: !(builtins.tryEval (builtins.seq (evalZfs extra).system.build.toplevel true)).success;
+    extra: !(builtins.tryEval (builtins.seq (evalZfs extra).system.build.toplevel.drvPath true)).success;
 
   good = evalZfs {
     nixfs.zfs.demand = [

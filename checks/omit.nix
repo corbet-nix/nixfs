@@ -29,6 +29,12 @@
 
   # An omission for something this host was never going to install is a stale or typo'd entry;
   # either way it removes nothing while looking like it does.
+  # Control for the refusals below: the same helper accepts a valid configuration, so they do not pass on a typo.
+  (check "omit/valid-configuration-builds" (!(nixosBuildFails {
+    nixfs.filesystems = fsNames;
+    nixfs.omit = [ "hfsprogs" ];
+  })) "expected a valid omit entry to build, but it failed")
+
   (check "omit/stale-entry-fails-the-build" (nixosBuildFails
     {
       nixfs.filesystems = [ "btrfs" ];

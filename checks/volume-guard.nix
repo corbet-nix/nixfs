@@ -154,6 +154,13 @@ in
   ) "ExecStart=${execSm}")
 
   # 5. Invalid paths are refused at evaluation time, on both backends.
+  # Control for the refusals below: the same helper accepts a valid configuration, so they do not pass on a typo.
+  (check "volume-guard: a valid configuration builds on NixOS" (!(nixosBuildFails {
+    nixfs.volumeGuard = {
+      enable = true;
+      paths = [ "/tank" ];
+    };
+  })) "paths=[ /tank ]")
   (check "volume-guard: a relative path is refused on NixOS" (nixosBuildFails {
     nixfs.volumeGuard = {
       enable = true;

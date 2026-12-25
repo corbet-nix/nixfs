@@ -79,7 +79,7 @@ a `disko.*` option itself.
 
 ```nix
 {
-  inputs.nixfs.url = "git+https://git.corbet.ch/corbet-nix/nixfs-corbet-ch.git?allRefs=1";
+  inputs.nixfs.url = "git+https://git.corbet.ch/corbet-nix/nixfs.git?allRefs=1";
 }
 ```
 

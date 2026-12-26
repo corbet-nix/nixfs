@@ -33,7 +33,7 @@
       # `checks` and `formatter` were ever system-scoped here.
       supportedSystems = [ "x86_64-linux" ];
       forAllSystems = lib.genAttrs supportedSystems;
-      pkgsFor = system: import nixpkgs { inherit system; };
+      pkgsFor = system: nixpkgs.legacyPackages.${system};
     in
     {
       # Policy only: the option surface and the resolved selection, installing nothing. Import this

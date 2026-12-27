@@ -111,6 +111,9 @@
           archModule = self.systemManagerModules.nixfs;
           systemManagerLib = system-manager.lib;
         }
+        // {
+          released-pins = import ./checks/pins.nix { pkgs = pkgsFor system; };
+        }
       );
 
       formatter = forAllSystems (system: (pkgsFor system).nixfmt-rfc-style);

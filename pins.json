@@ -1,0 +1,12 @@
+{
+  "nixfs-zfs": {
+    "version": "0.2.0",
+    "url": "https://git.corbet.ch/corbet-infra/chqf/releases/download/czfs-v0.2.0/nixfs-zfs-v0.2.0-x86_64-unknown-linux-musl",
+    "sha256": "471617e01b4edb2e2db729fbd9569aa0cf9324e1fc8d025d49611183c2c5280b"
+  },
+  "nixfs-zfs-policy": {
+    "version": "0.2.0",
+    "url": "https://git.corbet.ch/corbet-infra/chqf/releases/download/czfs-v0.2.0/nixfs-zfs-policy-v0.2.0.json",
+    "sha256": "7fb8f0fa30c0460850d99918028bc8f1cd9889e9a35db362f7edd9879905cd6a"
+  }
+}

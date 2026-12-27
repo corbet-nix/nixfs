@@ -196,7 +196,7 @@ enabled on the host (`config.boot.zfs.enabled`).
 | `nixfs.zfs.timeoutStartSec` | string | `"2min"` when `beforeMount`, otherwise `"10min"` | Systemd start timeout for one run. |
 | `nixfs.zfs.stampFile` | null or string | `null` | Bare-epoch stamp written only by a fully converged run. |
 | `nixfs.zfs.prometheusFile` | null or string | `null` | Also write the result as a Prometheus textfile-collector file. |
-| `nixfs.zfs.package` | package | `pkgs.callPackage ../pkgs/nixfs-zfs.nix { }` | The converge tool, built with the evaluation's `pkgs`. |
+| `nixfs.zfs.package` | package | `pkgs.callPackage ../pkgs/nixfs-zfs.nix { }` | The converge tool: the released binary named in `pins.json`, packaged with the evaluation's `pkgs`. |
 | `nixfs.zfs.closure` | list of string | read-only | Demand, install list and every ancestor, parent first. |
 | `nixfs.zfs.manifest` | attribute set | read-only, internal | The manifest the converge tool reads. |
 | `nixfs.zfs.manifestFile` | path | read-only, internal | The manifest as a file in the Nix store. |
@@ -239,9 +239,10 @@ non-directories and non-empty directories are skipped and reported in
 | `lib.resolve` | `archPackages`, `aurPackages` and `unavailableOnArch` over a selection. |
 | `lib.allFilesystems` | Every filesystem name the catalogue knows. |
 | `lib.zfs` | Catalog resolution, evaluation-time checks, closure, manifest and disko rendering (pure Nix). |
-| `packages.<system>.nixfs-zfs` | The Rust converge and catalog tool. |
+| `packages.<system>.nixfs-zfs` | The converge and catalog tool: the released binary (Rust, built in `corbet-infra/chqf`), x86_64 Linux. |
 | `packages.<system>.zfs-vm-tests` | NixOS VM tests of the converge service against real pools. |
 | `checks.<system>.eval-tests` | The evaluation-time test suite. |
+| `checks.<system>.released-pins` | Downloads what `pins.json` names and compares the released policy with `lib/zfs-policy.json`. |
 | `formatter` | `nixfmt-rfc-style`. |
 
 `checks` and `formatter` are declared for `x86_64-linux` only. The modules take
@@ -312,8 +313,8 @@ of `"/"` in both path lists on both backends.
 
 Other test layers:
 
-- Rust unit tests: `cargo test` in `tools/nixfs-zfs`; the package build runs
-  them through `doCheck`.
+- Rust tests of the converge tool run where it is built, in `corbet-infra/chqf`
+  (`nixfs-zfs/`); nothing is compiled here.
 - NixOS VM tests: `nix build .#zfs-vm-tests`. Three nodes run against real
   pools: one in report mode, one in apply mode, and one with a missing pool that
   is refused while the other pools still converge.

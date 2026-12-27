@@ -157,12 +157,15 @@ host without disko is not forced to import it.
 | Layer | What |
 |---|---|
 | Nix eval (`nix flake check`) | catalog resolution, inheritance of non-inherited properties, mountpoint derivation, every failing check above, closure, manifest shape, disko rendering |
-| Rust unit tests (`cargo test`) | JSON, canonicalisation, drift classification, apply plan, status |
+| Rust unit tests (`cargo test`, in `corbet-infra/chqf`, where the tool is built) | JSON, canonicalisation, drift classification, apply plan, status |
 | NixOS VM tests | create-only; creation-time properties correct at create; drift reported not fixed; apply mode fixes only the allow-list; unknown demand refused; a child under a missing parent creates the parent; the airbag reserve holds back space and releases it; a dataset outside the demand is untouched |
 
 ## Implementation notes
 
-### Property policy (`lib/zfs-policy.json`, one source for Nix and Rust)
+### Property policy (`lib/zfs-policy.json`, one contract for Nix and Rust)
+
+The tool has the same file compiled in (`nixfs-zfs/zfs-policy.json` in `corbet-infra/chqf`). A change is made there
+first, released, and taken here with the new release; the check `released-pins` is red while the two differ.
 
 | List | Content |
 |---|---|

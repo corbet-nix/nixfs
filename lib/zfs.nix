@@ -4,7 +4,7 @@
 #
 # Everything here is plain Nix over plain data, so it can be tested without a NixOS evaluation and
 # used from anywhere (a module, a check, `nix eval`). The mechanism that touches pools is the Rust
-# tool in ../tools/nixfs-zfs; this file decides WHAT it is allowed to do.
+# tool nixfs-zfs (released by corbet-infra/chqf, ../pkgs/nixfs-zfs.nix fetches it); this file decides WHAT it is allowed to do.
 #
 #   catalog   attrset  "<pool>/<path>" -> entry. The authority for every dataset's properties.
 #             entry = { properties = { <zfs property> = "<value>"; }; type; create; children; airbag; guarantee; note; }
